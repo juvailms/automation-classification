@@ -1,76 +1,188 @@
+
 import os
 import json
+import logging
+import asyncio
 from dotenv import load_dotenv
 from groq import Groq
+from db_utils import validate_input, store_lead
 
+# ENV Configure
 load_dotenv()
+
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
-def classify_lead(lead_input):
-    prompt = f"""
-You are a lead classification assistant.
+# LEAD CLASSIFICATION 
+async def classify_lead(lead_input):
 
-Classify the lead into HOT, WARM, or COLD.
+    prompt = f"""
+You are an AI Lead Qualification Assistant.
+
+Classify the lead into:
+- HOT
+- WARM
+- COLD
 
 Rules:
-HOT = clear intent, urgency, budget or strong requirement
-WARM = partial info, moderate intent
-COLD = unclear or missing details
+HOT:
+- Strong buying intent
+- Clear urgency
+- Budget/business requirement mentioned
+- Ready to move quickly
 
-Return ONLY JSON like:
-{{"classification": "HOT/WARM/COLD"}}
+WARM:
+- Interested but lacks full clarity
+- Exploring solutions
+- Moderate intent
+
+COLD:
+- Very vague
+- No urgency
+- No clear requirement
+- Random inquiry
+
+Return ONLY valid JSON:
+{{
+    "classification": "HOT/WARM/COLD",
+    "reason": "short reason"
+}}
 
 Lead:
 {lead_input}
 """
 
-    response = client.chat.completions.create(
-        model = "llama-3.1-8b-instant",
-        messages=[{"role": "user", "content": prompt}]
-    )
+    try:
+        response = client.chat.completions.create(
+            model="llama-3.1-8b-instant",
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You are a strict lead classification assistant."
+                },
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ]
+        )
 
-    return json.loads(response.choices[0].message.content)
+        content = response.choices[0].message.content
+        return json.loads(content)
 
-def generate_response(lead_input, classification):
+    except Exception as e:
+        logging.error(f"Classification Error: {e}")
+
+        return {
+            "classification": "WARM",
+            "reason": "Fallback classification due to model/API issue"
+        }
+
+# RESPONSE GENERATION 
+async def generate_response(lead_input, classification):
+
     prompt = f"""
-You are a helpful AI assistant for KeaBuilder.
+You are an AI Sales Assistant for VARYNT.
 
-Write a natural, friendly, human-like response.
+Generate a personalized, natural, conversational response.
 
 Rules:
-- Be conversational
-- Ask follow-up question if needed
-- Do not sound robotic
+- Do NOT sound robotic
+- Keep response human-like
+- Keep response concise
+- Ask follow-up questions if needed
+- Mention urgency for HOT leads
+- Encourage conversation
+- Do NOT hallucinate features/services
+- Stay context-aware based on lead input
 
-Lead:
+Lead Input:
 {lead_input}
 
-Classification:
+Lead Classification:
 {classification}
 """
 
-    response = client.chat.completions.create(
-        model = "llama-3.1-8b-instant",
-        messages=[{"role": "user", "content": prompt}]
-    )
+    try:
+        response = client.chat.completions.create(
+            model="llama-3.1-8b-instant",
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You are a professional AI sales response assistant."
+                },
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ]
+        )
 
-    return response.choices[0].message.content
+        return response.choices[0].message.content
 
-def process_lead(lead_input):
-    classification_result = classify_lead(lead_input)
-    lead_type = classification_result["classification"]
+    except Exception as e:
+        logging.error(f"Response Generation Error: {e}")
 
-    response_text = generate_response(lead_input, lead_type)
+        return (
+            "Thank you for reaching out. "
+            "Our team will review your request and get back to you shortly."
+        )
 
-    return {
-        "input": lead_input,
-        "classification": lead_type,
-        "response": response_text
-    }
+
+# MAIN 
+async def process_lead(lead_input):
+
+    is_valid, error = validate_input(lead_input)
+
+    if not is_valid:
+        return {
+            "status": "FAILED",
+            "error": error
+        }
+
+    try:
+        classification_result = await classify_lead(lead_input)
+
+        lead_type = classification_result.get("classification", "WARM")
+
+        ai_response = await generate_response(
+            lead_input,
+            lead_type
+        )
+
+        store_lead(
+            lead_input,
+            lead_type,
+            ai_response
+        )
+
+        return {
+            "status": "SUCCESS",
+            "lead_input": lead_input,
+            "classification": lead_type,
+            "reason": classification_result.get("reason"),
+            "response": ai_response
+        }
+
+    except Exception as e:
+
+        logging.error(f"Pipeline Error: {e}")
+
+        store_lead(
+            lead_input,
+            "UNKNOWN",
+            "Fallback response",
+            status="FAILED"
+        )
+
+        return {
+            "status": "FAILED",
+            "error": str(e)
+        }
 
 if __name__ == "__main__":
-    lead = "I want to build an AI chatbot for my business urgently with automation features"
+    lead = (
+        "Hey, How are you, Any updates about the application"
+    )
 
-    result = process_lead(lead)
-
+    result = asyncio.run(process_lead(lead))
     print(json.dumps(result, indent=4))
